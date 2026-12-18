@@ -299,7 +299,7 @@ mounted on a free drive letter (from Z: down) and opened in Explorer; take it ou
 unmounted. Clicking the icon opens the menu: the same items as the
 [tray menu](#the-tray-menu) on Linux (Open, Eject, Mount again, Copy disk to image file…,
 Write image to disk…), plus **Open image as virtual disk…** and an **Eject** item for each
-open image, **Start at login**, **Show log** and **Quit**, which unmounts cleanly first.
+open image, **Start at login**, **Drive letter**, **Show log** and **Quit**, which unmounts cleanly first.
 Images also open from Explorer (*Open with → Waffle DiskFlashback*, or a double click on an
 `.adf`).
 
@@ -308,6 +308,15 @@ Images also open from Explorer (*Open with → Waffle DiskFlashback*, or a doubl
 * Disks in a folder instead of on drive letters: the `MountDir` string value in
   `HKEY_CURRENT_USER\Software\Waffle\DiskFlashback` (environment variables allowed, e.g.
   `%USERPROFILE%\Floppy`), then restart the app.
+* Choosing the drive letter: by default the first free letter from Z: down. If Z: (or any
+  other letter) belongs to something that is not always plugged in, such as a card reader
+  or a mapped network drive, open the tray menu → **Drive letter** and pick where to start:
+  with **W:** the next disk goes on W: or, if that is taken, on V:, U:... The letters in use
+  right now are marked, and the choice applies to the next disk. It is kept in the
+  `DriveLetters` string value of `HKEY_CURRENT_USER\Software\Waffle\DiskFlashback`, which
+  can also hold a list: `W-Y` uses W:, X: and Y: in that order, `M,W-Y` tries M: first
+  (shown as *Custom* in the menu; the `WAFFLE_DRIVE_LETTERS` environment variable does the
+  same, and the menu entry is then greyed out, as it is with `MountDir`).
 * `WaffleDiskFlashback.exe --quit` quits the running app; when Windows shuts down it
   unmounts first too.
 
@@ -326,6 +335,8 @@ rem The drive is a COM port: Device Manager -> Ports (COM & LPT)
 waffle-fuse COM3 W:
 rem the first free drive letter (the one used is printed)
 waffle-fuse COM3 *
+rem the first free one among W:, X: and Y:
+waffle-fuse COM3 * --drive-letters W-Y
 rem in %USERPROFILE%\Floppy\<volume name>
 waffle-fuse COM3 --automount %USERPROFILE%\Floppy
 rem an image as a virtual disk
@@ -338,8 +349,9 @@ waffle-fuse --unmount W:
 
 * waffle-fuse always stays in the foreground (`-f` is accepted and ignored); unmount with
   Ctrl+C in its window or `waffle-fuse --unmount <mountpoint>`.
-* The mountpoint is a drive letter, `*` for the first free one (from Z: down), or a
-  directory that **does not exist yet**: WinFsp creates it and removes it on unmount.
+* The mountpoint is a drive letter, `*` for the first free one (from Z: down, or among the
+  letters of `--drive-letters`, e.g. `W-Y`), or a directory that **does not exist yet**:
+  WinFsp creates it and removes it on unmount.
 * Explorer shows the volume name as the drive label and `FUSE-AFFS` / `FUSE-FAT` as the
   file system; names are case-insensitive, as on the Amiga and in DOS.
 * The Recycle Bin (`$RECYCLE.BIN`) is refused, so Explorer offers to delete

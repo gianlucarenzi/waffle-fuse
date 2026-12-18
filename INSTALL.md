@@ -274,6 +274,15 @@ xattr -dr com.apple.quarantine "/Applications/Waffle DiskFlashback.app"
 - Run Waffle Installer from Start menu
 - Restart the Waffle DiskFlashback tray app
 
+**The floppy takes a drive letter I use for something else (e.g. Z: for a card reader)**
+- Waffle uses the first free letter from Z: down, so a card reader or network drive that
+  is not plugged in at that moment looks free
+- Tray icon menu → **Drive letter** → pick where to start, e.g. **W:** (the next disk goes
+  on W:, or on the first free letter below it)
+- For a fixed list, add the string value `DriveLetters` (e.g. `W-Y`) under
+  `HKEY_CURRENT_USER\Software\Waffle\DiskFlashback` in `regedit`
+- Command line: `waffle-fuse COM3 * --drive-letters W-Y`
+
 **Permission denied for serial port**
 - Run as Administrator
 - OR add user to usbser group

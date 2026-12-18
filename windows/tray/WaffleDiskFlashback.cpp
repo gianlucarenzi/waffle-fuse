@@ -27,8 +27,10 @@
 //   WaffleDiskFlashback.exe --menu       open the menu of the running app
 //
 // Settings (HKCU\Software\Waffle\DiskFlashback): MountDir (REG_SZ) mounts disks
-// as <MountDir>\<volume name> instead of drive letters.  Environment:
-// WAFFLE_MOUNT_DIR (same), WAFFLE_DEBUG=1 (FUSE trace in the log).
+// as <MountDir>\<volume name> instead of drive letters; DriveLetters (REG_SZ,
+// e.g. "W-Y") limits the drive letters to those, tried in that order (default
+// Z down to D).  Environment: WAFFLE_MOUNT_DIR and WAFFLE_DRIVE_LETTERS (same),
+// WAFFLE_DEBUG=1 (FUSE trace in the log).
 
 #include <windows.h>
 #include <windowsx.h>
@@ -208,11 +210,42 @@ static const std::wstring& mountDir()
     return dir;
 }
 
+/// Drive letters for the disks ("" = the default, from Z: down).  Read every
+/// time: the tray menu changes it, and it applies to the next disk
+static std::wstring driveLetters()
+{
+    std::wstring l = envVar(L"WAFFLE_DRIVE_LETTERS");
+    if (l.empty()) l = regString(HKEY_CURRENT_USER, kSettingsKey, L"DriveLetters");
+    return l;
+}
+
+static void setDriveLetters(const std::wstring& letters)
+{
+    HKEY h;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &h, nullptr) !=
+        ERROR_SUCCESS)
+        return;
+    if (letters.empty())
+        RegDeleteValueW(h, L"DriveLetters");
+    else
+        RegSetValueExW(h, L"DriveLetters", 0, REG_SZ, reinterpret_cast<const BYTE*>(letters.c_str()),
+                       (DWORD)((letters.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(h);
+}
+
+/// The menu offers "from <letter> down to D:"; "Z-D" is the default
+static std::wstring lettersFrom(wchar_t first)
+{
+    return first == L'Z' ? L"" : std::wstring(1, first) + L"-D";
+}
+
 /// waffle-fuse arguments for the mountpoint
 static std::vector<std::wstring> mountTarget()
 {
-    if (mountDir().empty()) return {L"*"};
-    return {L"--automount", mountDir()};
+    if (!mountDir().empty()) return {L"--automount", mountDir()};
+    std::wstring letters = driveLetters();
+    if (!letters.empty()) return {L"*", L"--drive-letters", letters};
+    return {L"*"};
 }
 
 static std::vector<std::wstring> driverDebug()
@@ -628,6 +661,7 @@ enum MenuId
 {
     ID_OPEN = 1, ID_EJECT, ID_REMOUNT, ID_DUMP, ID_WRITE, ID_OPEN_IMAGE, ID_LOG, ID_LOGIN, ID_QUIT,
     ID_IMAGE_EJECT = 1000,      // + index of the virtual disk
+    ID_LETTER = 2000,           // + 0..25 ('A'..'Z'): first drive letter to try, going down
 };
 
 class App
@@ -785,6 +819,7 @@ public:
         }
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         item(ID_LOGIN, L"Start at &login", true, startsAtLogin());
+        letterMenu(m);
         item(ID_LOG, L"Show lo&g");
         item(ID_QUIT, L"&Quit");
 
@@ -797,8 +832,51 @@ public:
         command(cmd);
     }
 
+    /// "Drive letter" submenu: the first letter to try for the next disk, going down
+    void letterMenu(HMENU m)
+    {
+        const std::wstring current = driveLetters();
+        const bool locked = !mountDir().empty() || !envVar(L"WAFFLE_DRIVE_LETTERS").empty();
+        HMENU sub = CreatePopupMenu();
+        AppendMenuW(sub, MF_STRING | MF_DISABLED, 0, L"First free letter, going down from:");
+        AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+        bool known = current.empty();       // is 'current' one of the entries below?
+        for (wchar_t c : std::wstring(L"ZYXWVUTSRQPONMLKJIHGFED"))
+            known = known || current == lettersFrom(c);
+        if (!known)                         // set by hand in the registry: keep it until another is chosen
+        {
+            AppendMenuW(sub, MF_STRING | MF_CHECKED | MF_GRAYED, 0, (L"Custom: " + current).c_str());
+            AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+        }
+        DWORD used = GetLogicalDrives();
+        int n = 0;
+        for (wchar_t c : std::wstring(L"ZYXWVUTSRQPONMLKJIHGFED"))
+        {
+            std::wstring title = std::wstring(1, c) + L":";
+            if (c == L'Z') title += L" (default)";
+            if (used & (1u << (c - L'A'))) title += L" (in use now)";
+            UINT flags = MF_STRING | (current == lettersFrom(c) ? MF_CHECKED : 0) | (n++ == 12 ? MF_MENUBREAK : 0);
+            AppendMenuW(sub, flags, ID_LETTER + (c - L'A'), title.c_str());
+        }
+        AppendMenuW(m, MF_POPUP | (locked ? MF_GRAYED : 0), reinterpret_cast<UINT_PTR>(sub),
+                    locked ? L"Drive &letter (set elsewhere)" : L"Drive &letter");
+    }
+
+    void chooseLetter(wchar_t letter)
+    {
+        setDriveLetters(lettersFrom(letter));
+        logLine(L"drive letters: " + (driveLetters().empty() ? std::wstring(L"Z-D (default)") : driveLetters()));
+        notify(L"Drive letter", std::wstring(L"The next disk goes on the first free letter from ") + letter +
+                                    L": down." + (anythingMounted() ? L" The disk in use stays where it is." : L""));
+    }
+
     void command(UINT cmd)
     {
+        if (cmd >= ID_LETTER && cmd < ID_LETTER + 26)
+        {
+            chooseLetter((wchar_t)(L'A' + (cmd - ID_LETTER)));
+            return;
+        }
         switch (cmd)
         {
         case ID_OPEN:

@@ -244,23 +244,75 @@ static bool claimMountpoint(const std::string& mp)
     return true;
 }
 
-// The mountpoint asked for, claimed: "*" picks the last free drive letter (like
-// WinFsp itself, but here we know which one); "" if it cannot be used
-static std::string claimWindowsMountpoint(const std::string& requested)
+// Is the drive letter taken?  GetLogicalDrives alone is not enough for the
+// explicit case: GetFileAttributes on the root of a card reader with no card in
+// it fails like on a missing drive, but the letter is not free.  QueryDosDevice
+// also sees letters made with `subst`.
+static bool driveLetterInUse(char letter)
+{
+    if (GetLogicalDrives() & (1u << (toupper((unsigned char)letter) - 'A'))) return true;
+    wchar_t dev[3] = {(wchar_t)toupper((unsigned char)letter), L':', 0};
+    wchar_t target[MAX_PATH];
+    return QueryDosDeviceW(dev, target, MAX_PATH) != 0;
+}
+
+// The drive letters "*" may take, in the order tried.  Letters and ranges, a
+// range runs the way it is written: "Z-D" (the default) from Z: down, "W-Y"
+// up, "YXW" or "Y,X,W" those three.  Upper or lower case, "W:" is fine too.
+// "" if the text is not valid.
+static std::string parseDriveLetters(const std::string& spec)
+{
+    std::string out;
+    auto add = [&out](char c)
+    {
+        if (out.find(c) == std::string::npos) out += c;
+    };
+    for (size_t i = 0; i < spec.size(); i++)
+    {
+        unsigned char ch = (unsigned char)spec[i];
+        if (ch == ' ' || ch == ',' || ch == ';' || ch == ':') continue;
+        if (!isalpha(ch)) return "";
+        char from = (char)toupper(ch);
+        if (i + 2 < spec.size() && spec[i + 1] == '-' && isalpha((unsigned char)spec[i + 2]))
+        {
+            char to = (char)toupper((unsigned char)spec[i + 2]);
+            int step = to >= from ? 1 : -1;
+            for (char c = from;; c = (char)(c + step))
+            {
+                add(c);
+                if (c == to) break;
+            }
+            i += 2;
+        }
+        else add(from);
+    }
+    return out;
+}
+
+// The mountpoint asked for, claimed: "*" picks the first free drive letter of
+// 'driveLetters' (default Z: down to D:), the way WinFsp itself does but here
+// we know which one; "" if it cannot be used
+static std::string claimWindowsMountpoint(const std::string& requested, const std::string& driveLetters)
 {
     if (requested == "*")
     {
-        DWORD used = GetLogicalDrives();
-        for (char c = 'Z'; c >= 'D'; c--)
+        std::string letters = parseDriveLetters(driveLetters.empty() ? "Z-D" : driveLetters);
+        if (letters.empty())
+        {
+            std::cerr << "waffle-fuse: invalid drive letters '" << driveLetters
+                      << "' (use letters and ranges, e.g. W-Y)\n";
+            return "";
+        }
+        for (char c : letters)
         {
             std::string mp = std::string(1, c) + ":";
-            if (!(used & (1u << (c - 'A'))) && claimMountpoint(mp)) return mp;
+            if (!driveLetterInUse(c) && claimMountpoint(mp)) return mp;
         }
-        std::cerr << "waffle-fuse: no free drive letter\n";
+        std::cerr << "waffle-fuse: no free drive letter among " << letters << "\n";
         return "";
     }
     std::string mp = windowsMountpoint(requested);
-    if (pathExists(mp))
+    if (pathExists(mp) || (isDriveLetter(mp) && driveLetterInUse(mp[0])))
     {
         std::cerr << "waffle-fuse: " << mp << " is in use (WinFsp needs a free drive letter, "
                   "or a directory that does not exist yet)\n";
@@ -416,7 +468,9 @@ static void usage(const char* progname)
               "  -f                 accepted for compatibility: waffle-fuse always stays in the foreground\n"
               "\n"
               "Windows: needs WinFsp (https://winfsp.dev).  The mountpoint is a drive letter (W:),\n"
-              "* for a free one, or a directory that does not exist yet (WinFsp creates it).\n"
+              "* for a free one (from Z: down), or a directory that does not exist yet (WinFsp creates it).\n"
+              "  --drive-letters <set>    the letters * may take, in this order: W-Y, Y-W, ZYX, M,W-Y...\n"
+              "                           (default Z-D; also the WAFFLE_DRIVE_LETTERS environment variable)\n"
               "  --unmount <mountpoint>   unmount a disk mounted by waffle-fuse (or press Ctrl+C)\n"
               "\n"
               "Examples:\n"
@@ -1219,12 +1273,14 @@ int main(int argc, char* argv[])
     }
 
     // ── Positional arguments ──────────────────────────────────────────────────
-    std::string source, imagePath, automountBase;
+    std::string source, imagePath, automountBase, driveLetters;
+    if (const char* env = getenv("WAFFLE_DRIVE_LETTERS")) driveLetters = env;
     std::vector<char*> fuse_argv{argv[0]};
     for (int i = 1; i < argc; i++)
     {
         if (strcmp(argv[i], "--image") == 0 && i + 1 < argc)          imagePath = argv[++i];
         else if (strcmp(argv[i], "--automount") == 0 && i + 1 < argc) automountBase = argv[++i];
+        else if (strcmp(argv[i], "--drive-letters") == 0 && i + 1 < argc) driveLetters = argv[++i];
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0)
         {
             usage(argv[0]);
@@ -1425,7 +1481,7 @@ int main(int argc, char* argv[])
     {
         mountpoint = cmd.mountpoint;
 #ifdef _WIN32
-        mountpoint = claimWindowsMountpoint(mountpoint);
+        mountpoint = claimWindowsMountpoint(mountpoint, driveLetters);
         if (mountpoint.empty())
         {
             emit("error=mount");
